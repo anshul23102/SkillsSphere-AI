@@ -172,8 +172,33 @@ export const parseResumeUpload = (req, res, next) => {
 };
 
 /**
- * Middleware Step 2: Validate magic bytes from memory, then persist only authentic files.
- * Protects against users renaming an .exe to .pdf to bypass the fileFilter.
+ * Validate that reported MIME type matches the actual file signature.
+ * Prevents spoofing of MIME type headers.
+ *
+ * @param {string} reportedMimeType - MIME type from multer/request
+ * @param {string} extension - File extension
+ * @returns {boolean} - True if MIME type is valid for the extension
+ */
+const validateMimeTypeForExtension = (reportedMimeType, extension) => {
+  const mimeTypeMapping = {
+    ".pdf": ["application/pdf"],
+    ".doc": ["application/msword"],
+    ".docx": [
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ],
+    ".txt": ["text/plain"],
+  };
+
+  const validMimeTypes = mimeTypeMapping[extension] || [];
+  return validMimeTypes.includes(reportedMimeType);
+};
+
+/**
+ * Middleware Step 2: Validate MIME type, magic bytes, then persist only authentic files.
+ * Protects against:
+ * - MIME type spoofing (client sends wrong MIME type header)
+ * - File extension/content mismatch (e.g., .exe renamed as .pdf)
+ * - Binary files disguised as text
  */
 export const validateAndPersistResumeFile = asyncHandler(async (req, res, next) => {
   // If no file was uploaded, just pass control to the next middleware (or controller)
@@ -181,7 +206,20 @@ export const validateAndPersistResumeFile = asyncHandler(async (req, res, next) 
     return next();
   }
 
-  // Synchronously validate the magic bytes of the memory buffer
+  const extension = path.extname(req.file.originalname).toLowerCase();
+
+  // Step 1: Validate MIME type matches the reported extension
+  if (!validateMimeTypeForExtension(req.file.mimetype, extension)) {
+    req.file = undefined;
+    return next(
+      new AppError(
+        `MIME type mismatch: File extension ${extension} does not match the reported MIME type ${req.file.mimetype}. Please upload an authentic resume file.`,
+        400
+      )
+    );
+  }
+
+  // Step 2: Validate magic bytes (file signature) from the memory buffer
   const signatureCheck = validateResumeBufferSignatureSync(
     req.file.buffer,
     req.file.originalname
@@ -189,8 +227,8 @@ export const validateAndPersistResumeFile = asyncHandler(async (req, res, next) 
 
   if (!signatureCheck.valid) {
     // Clear the memory reference to aid Garbage Collection
-    req.file = undefined; 
-    
+    req.file = undefined;
+
     return next(new AppError(signatureCheck.message || "The uploaded file failed content validation. Please upload a genuine PDF, DOC, DOCX, or TXT file.", 400));
   }
 
