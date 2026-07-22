@@ -1,6 +1,7 @@
 import express from "express";
 import { protect, authorizeRoles, requireFullAccess } from "../../middleware/authMiddleware.js";
 import { validateBody } from "../../middleware/validation.js";
+import { paginationMiddleware } from "../../middleware/paginationMiddleware.js";
 import {
   jobPostingSchema,
   updateJobSchema,
@@ -44,11 +45,46 @@ router.use(protect);
  *     tags: [Jobs]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *         description: Page number (1-based)
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 20
+ *           maximum: 100
+ *         description: Results per page
+ *       - in: query
+ *         name: designation
+ *         schema:
+ *           type: string
+ *         description: Filter by job title
+ *       - in: query
+ *         name: minSalary
+ *         schema:
+ *           type: number
+ *         description: Minimum salary
+ *       - in: query
+ *         name: maxSalary
+ *         schema:
+ *           type: number
+ *         description: Maximum salary
+ *       - in: query
+ *         name: postedWithin
+ *         schema:
+ *           type: string
+ *           enum: [1d, 7d, 30d]
+ *         description: Filter by posting date
  *     responses:
  *       200:
- *         description: List of jobs
+ *         description: Paginated list of jobs with metadata
  */
-router.get("/", cacheMiddleware("jobs", 300), getJobs);
+router.get("/", paginationMiddleware, cacheMiddleware("jobs", 300), getJobs);
 /**
  * @openapi
  * /api/jobs/recommendations:
@@ -81,15 +117,27 @@ router.get("/trends/skills", getSkillTrends);
  * @openapi
  * /api/jobs/recruiter:
  *   get:
- *     summary: Get jobs posted by the recruiter
+ *     summary: Get jobs posted by the recruiter (paginated)
  *     tags: [Jobs]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 20
+ *           maximum: 100
  *     responses:
  *       200:
- *         description: List of recruiter jobs
+ *         description: Paginated list of recruiter jobs
  */
-router.get("/recruiter", authorizeRoles("recruiter"), getRecruiterJobs);
+router.get("/recruiter", authorizeRoles("recruiter"), paginationMiddleware, getRecruiterJobs);
 /**
  * @openapi
  * /api/jobs/recruiter/analytics:

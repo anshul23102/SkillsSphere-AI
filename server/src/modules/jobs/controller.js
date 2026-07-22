@@ -109,30 +109,46 @@ export const createJobPosting = asyncHandler(async (req, res) => {
 });
 
 /**
- * @desc    Get all job postings for the authenticated recruiter
- * @route   GET /api/recruiter/jobs
+ * @desc    Get all job postings for the authenticated recruiter (paginated)
+ * @route   GET /api/jobs/recruiter?page=1&limit=20
  * @access  Private (Recruiters only)
  */
 export const getRecruiterJobs = asyncHandler(async (req, res) => {
-  const page = Math.max(1, parseInt(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 10));
-  const skip = (page - 1) * limit;
+  // Use pagination from middleware or fallback
+  const pagination = req.pagination || {
+    page: Math.max(1, parseInt(req.query.page) || 1),
+    limit: Math.min(100, Math.max(1, parseInt(req.query.limit) || 20)),
+  };
+
+  // Ensure pagination limits never exceeded (defense in depth)
+  const safePagination = {
+    page: Math.min(pagination.page, 10000),
+    limit: Math.min(pagination.limit, 100),
+  };
+  safePagination.skip = (safePagination.page - 1) * safePagination.limit;
 
   const [jobs, totalCount] = await Promise.all([
     JobPosting.find({ recruiter: req.user._id })
       .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit),
+      .skip(safePagination.skip)
+      .limit(safePagination.limit),
     JobPosting.countDocuments({ recruiter: req.user._id })
   ]);
 
+  const totalPages = Math.ceil(totalCount / safePagination.limit);
+
   res.status(200).json({
     success: true,
-    count: jobs.length,
-    totalCount,
-    totalPages: Math.ceil(totalCount / limit),
-    currentPage: page,
-    jobs,
+    data: jobs,
+    pagination: {
+      total: totalCount,
+      count: jobs.length,
+      page: safePagination.page,
+      limit: safePagination.limit,
+      totalPages,
+      hasNextPage: safePagination.page < totalPages,
+      hasPrevPage: safePagination.page > 1,
+    },
   });
 });
 
@@ -188,31 +204,56 @@ export const deleteJobPosting = asyncHandler(async (req, res) => {
 });
 
 /**
- * @desc    Get all open job postings with optional filters
- * @route   GET /api/jobs
+ * @desc    Get all open job postings with optional filters and pagination
+ * @route   GET /api/jobs?page=1&limit=20&designation=...&minSalary=...
  * @access  Private (All authenticated users)
+ *
+ * Query Parameters:
+ *   - page: Page number (default: 1, max: 10000)
+ *   - limit: Results per page (default: 20, max: 100)
+ *   - designation: Filter by job title (case-insensitive)
+ *   - minSalary: Minimum salary filter
+ *   - maxSalary: Maximum salary filter
+ *   - postedWithin: Filter by posting date (1d, 7d, 30d)
+ *
+ * Response includes pagination metadata to prevent OOM on large result sets.
  */
 export const getJobs = asyncHandler(async (req, res) => {
   const { minSalary, maxSalary, designation, postedWithin } = req.query;
-  const page = Math.max(1, parseInt(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 10));
+
+  // Use pagination from middleware or fallback to validation
+  const pagination = req.pagination || {
+    page: Math.max(1, parseInt(req.query.page) || 1),
+    limit: Math.min(100, Math.max(1, parseInt(req.query.limit) || 20)),
+  };
+
+  // Ensure pagination limits are never exceeded (defense in depth)
+  const safePagination = {
+    page: Math.min(pagination.page, 10000),
+    limit: Math.min(pagination.limit, 100),
+  };
+  safePagination.skip = (safePagination.page - 1) * safePagination.limit;
 
   const result = await getAllJobs({
     minSalary,
     maxSalary,
     designation,
     postedWithin,
-    page,
-    limit
+    ...safePagination,
   });
 
   res.status(200).json({
     success: true,
-    count: result.jobs.length,
-    totalCount: result.totalCount,
-    totalPages: result.totalPages,
-    currentPage: result.currentPage,
-    jobs: result.jobs,
+    data: result.jobs,
+    pagination: {
+      total: result.totalCount,
+      count: result.jobs.length,
+      page: safePagination.page,
+      limit: safePagination.limit,
+      totalPages: result.totalPages,
+      hasNextPage: safePagination.page < result.totalPages,
+      hasPrevPage: safePagination.page > 1,
+    },
   });
 });
 
