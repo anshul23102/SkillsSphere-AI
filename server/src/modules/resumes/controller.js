@@ -3,6 +3,7 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import crypto from "crypto";
 import { parseResume } from "../../utils/parseResume.js";
+import { sanitizeResumeForAI, sanitizeJobDescriptionForAI, validateResumeContentSafety } from "../../utils/promptSanitizer.js";
 import logger from "../../utils/logger.js";
 import Resume from "../../database/models/Resume.js";
 import asyncHandler from "../../utils/asyncHandler.js";
@@ -187,9 +188,22 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
       return next(new AppError("jobSkills must be a valid JSON array", 400));
     }
 
+    // --- PROMPT INJECTION PREVENTION ---
+    // Sanitize resume and job description before AI processing
+    const rawResumeText = parsedData.resumeText || "";
+    const rawJobDescription = req.body.jobDescription || "";
+
+    // Validate resume content safety
+    const resumeSafety = validateResumeContentSafety(rawResumeText);
+    if (!resumeSafety.safe) {
+      logger.warn(`[Prompt Injection] Resume content risk detected: ${resumeSafety.riskLevel}, patterns: ${resumeSafety.detectedPatterns.join(", ")}`);
+    }
+
+    // Sanitize content for AI processing
+    const resumeText = sanitizeResumeForAI(rawResumeText);
+    const jdText = sanitizeJobDescriptionForAI(rawJobDescription);
+
     // --- SEMANTIC CACHE LOOKUP ---
-    const resumeText = parsedData.resumeText || "";
-    const jdText = req.body.jobDescription || "";
     const resumeHash = getHash(resumeText);
     const jdHash = getHash(jdText);
 
@@ -199,7 +213,7 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
       const safeData = cachedAnalysis.meta?.safeData || {};
       const verifiedLinks = cachedAnalysis.meta?.verifiedLinks || [];
 
-      const evaluatorBreakdown = buildLegacyBreakdown(safePipeline, jobSkills, parsedData, req.body.jobDescription);
+      const evaluatorBreakdown = buildLegacyBreakdown(safePipeline, jobSkills, parsedData, jdText);
       const overallScore = safePipeline.score || 0;
 
       // Save to DB
@@ -207,7 +221,7 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
         ...safeData,
         ...safePipeline,
         jobSkills,
-        jobDescription: req.body.jobDescription,
+        jobDescription: jdText, // Use sanitized job description
         mode: safePipeline.mode || "match",
         evaluatorBreakdown,
         aggregatedScore: overallScore,
@@ -270,9 +284,12 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
     // 🧠 RUN PIPELINE (ONLY LOGIC ENTRY)
     const t0Pipeline = Date.now();
     const pipelineResult = await runPipeline({
-      resumeData: parsedData,
+      resumeData: {
+        ...parsedData,
+        resumeText: resumeText, // Use sanitized resume text
+      },
       jobSkills,
-      jobDescription: req.body.jobDescription,
+      jobDescription: jdText, // Use sanitized job description
     });
     logger.debug(`PipelineExecution completed in ${Date.now() - t0Pipeline}ms`);
 
@@ -290,7 +307,7 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
     const safeData = normalizeResumeData(parsedData);
     const safePipeline = normalizePipelineResult(pipelineResult);
 
-    const evaluatorBreakdown = buildLegacyBreakdown(safePipeline, jobSkills, parsedData, req.body.jobDescription);
+    const evaluatorBreakdown = buildLegacyBreakdown(safePipeline, jobSkills, parsedData, jdText);
     const overallScore = safePipeline.score || 0;
 
     // Save to DB
@@ -298,7 +315,7 @@ export const analyzeResume = asyncHandler(async (req, res, next) => {
       ...safeData,
       ...safePipeline,
       jobSkills,
-      jobDescription: req.body.jobDescription,
+      jobDescription: jdText, // Use sanitized job description
       mode: pipelineResult.mode || "match",
       evaluatorBreakdown,
       aggregatedScore: overallScore,
