@@ -31,6 +31,7 @@ import {
   SOCKET_AUTH_ERROR_CODES,
   createSocketAuthError,
 } from "./src/middleware/socketAuthError.js";
+import { initializeSocketAuthGuard } from "./src/middleware/socketAuthMiddleware.js";
 import analyticsRoutes from "./src/modules/analytics/routes.js";
 import authRoutes from "./src/modules/auth/routes.js";
 import createChatRouter from "./src/modules/chat/routes.js";
@@ -78,27 +79,51 @@ const io = new Server(server, {
 });
 
 /**
- * Socket.io authentication middleware.
- * Every WebSocket connection must present a valid JWT in the handshake.
- * The verified user is attached to socket.user for use in event handlers.
+ * Socket.IO Handshake Authentication Middleware
+ *
+ * Enforces JWT validation on all WebSocket connections.
+ * This runs during the handshake phase before any socket events are emitted.
+ * Every connection MUST provide a valid JWT token.
+ *
+ * Security notes:
+ * - Tokens are extracted from handshake auth object (not query string)
+ * - Invalid/missing tokens immediately reject the connection
+ * - Token expiration is checked via verifySocketToken
+ * - Failed authentication is logged for security auditing
  */
 io.use(async (socket, next) => {
   try {
     const token = socket.handshake.auth?.token;
+
+    // Reject connections without a token
     if (!token) {
+      logger.warn(`[Socket Auth] Connection attempt without token from ${socket.handshake.address}`);
       return next(
         createSocketAuthError(
-          "Missing auth token",
+          "Missing auth token. Please provide a valid JWT in the handshake auth object.",
           SOCKET_AUTH_ERROR_CODES.missingToken,
         ),
       );
     }
 
+    // Verify and decode the token
     socket.user = await verifySocketToken(token);
+
+    // Double-check that user is properly attached
+    if (!socket.user || !socket.user._id) {
+      logger.error(`[Socket Auth] Token verification returned invalid user for socket ${socket.id}`);
+      return next(
+        createSocketAuthError(
+          "Invalid auth token or user data",
+          SOCKET_AUTH_ERROR_CODES.invalidToken,
+        ),
+      );
+    }
+
+    logger.debug(`[Socket Auth] Socket ${socket.id} authenticated for user ${socket.user._id}`);
     next();
   } catch (err) {
-    // Harden unexpected thrown values (non-Error, Error without message, etc.)
-    // so socket auth failure always returns a safe payload.
+    // Sanitize error message to prevent information leakage
     const safeMessage =
       err instanceof Error
         ? typeof err.message === "string" && err.message.trim()
@@ -108,23 +133,27 @@ io.use(async (socket, next) => {
           ? err.trim()
           : "Invalid auth token";
 
-    // Decide error code deterministically.
-    // The "missingToken" case should be handled earlier when token is falsy.
-    // Any thrown/failed verification is treated as invalidToken.
-    const errorCode = SOCKET_AUTH_ERROR_CODES.invalidToken;
+    logger.warn(
+      `[Socket Auth] Token verification failed: ${safeMessage} from ${socket.handshake.address}`
+    );
 
     next(
       createSocketAuthError(
         safeMessage === "Invalid auth token"
           ? safeMessage
           : `Socket authentication failed: ${safeMessage}`,
-        errorCode,
+        SOCKET_AUTH_ERROR_CODES.invalidToken,
       ),
     );
   }
 });
 
 setIO(io);
+
+// Initialize Socket.IO authentication guard
+// Ensures all connections are authenticated and logs auth events for security auditing
+initializeSocketAuthGuard(io);
+
 // Attach per-socket rate limiter to protect against message floods
 attachSocketRateLimiter(io);
 
