@@ -19,6 +19,7 @@
     "@monaco-editor/react": "^4.7.0",
     "axios": "^1.16.1",
     "bcryptjs": "^3.0.3",
+    "bull": "^4.14.2",
     "cloudinary": "^2.10.0",
     "compression": "^1.8.1",
     "cors": "^2.8.6",
